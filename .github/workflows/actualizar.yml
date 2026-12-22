@@ -1,0 +1,51 @@
+name: Actualizar estimación
+
+on:
+  workflow_dispatch:  # botón "Run workflow"
+  schedule:  # hora UTC: en España, una hora más en invierno y dos en verano
+    - cron: "25 10 * * *"  # tras publicar REE la previsión D+1 solar y eólica (11:00)
+    - cron: "50 19 * * *"  # tras publicarse el PVPC oficial de mañana (sobre las 20:15)
+    - cron: "20 23 * * *"  # pasada la medianoche, para que "mañana" sea el día siguiente
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency: actualizar
+
+jobs:
+  estimar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.publicar.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      # Histórico de ESIOS: se conserva entre ejecuciones y cada vez solo se descarga lo nuevo
+      - uses: actions/cache@v6
+        with:
+          path: cache_esios
+          key: esios-${{ github.run_id }}
+          restore-keys: esios-
+      - run: pip install -r requirements.txt
+      - run: python generar_datos.py
+        env:
+          ESIOS_TOKEN: ${{ secrets.ESIOS_TOKEN }}
+      # GitHub detiene las ejecuciones programadas tras 60 días sin cambios en el repositorio: guardar aquí la
+      # estimación lo evita
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add web/datos.json
+          git diff --cached --quiet || (git commit -m "Actualizar estimación" && git push)
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: publicar
+        uses: actions/deploy-pages@v5
