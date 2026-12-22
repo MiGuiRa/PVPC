@@ -1,6 +1,6 @@
 """Estimación horaria del PVPC (tarifa 2.0TD) de los próximos días, con LightGBM, sin gas natural.
 
-Variables (API ESIOS): PVPC, demanda en consumo y previsiones D+1 (del día anterior) de generación solar y eólica.
+Variables (API ESIOS): PVPC y previsiones D+1 (del día anterior) de demanda, generación solar y generación eólica.
   Fase 1: aprende cómo afectan demanda, solar, eólica, festivos y la tendencia reciente del propio PVPC (precio del
           día anterior y media de la última semana) al PVPC, validando año a año y en euros constantes.
   Fase 2: pide cuántos días estimar (desde mañana), proyecta solar, eólica y demanda de esos días con un LightGBM
@@ -23,7 +23,7 @@ import pandas as pd
 import requests
 
 # --- Configuración ---------------------------------------------------------------
-PRIMER_DIA = "2018-01-01"  # solar, eólica y demanda no dependen del precio: todo su histórico mejora sus proyecciones
+PRIMER_DIA = "2019-01-01"  # primer día con previsiones D+1 en ESIOS; no dependen del precio: todo su histórico mejora su proyección
 PRIMER_DIA_PVPC = "2021-06-01"  # el PVPC 2.0TD arranca este día; antes, el indicador corresponde a otra tarifa
 PRIMER_ANIO = int(PRIMER_DIA[:4])
 TZ = "Europe/Madrid"
@@ -34,13 +34,12 @@ TOKEN = ""  # se rellena al arrancar
 CSV_INDICADORES = "indicadores_esios.csv"
 INDICADORES = {  # variable: (nombre del indicador en el CSV, geo_id o None si no hay que filtrar)
     "precio": ("Término de facturación de energía activa del PVPC 2.0TD", 8741),  # 8741 = Península
-    "demanda": ("Demanda en consumo", None),
     # Previsiones D+1: las publica REE a las 11:00 del día anterior, una hora antes del cierre del mercado diario;
-    # son las que ve el mercado al fijar el precio de cada día, y las que se usan en el aprendizaje y en la estimación
+    # son las que ve el mercado al fijar el precio de cada día, y las que se usan en el aprendizaje y en la estimación.
+    # La "Demanda en consumo" medida no sirve: en 2026 ESIOS la tiene incompleta en abril y vacía después.
+    "demanda": ("Previsión diaria D+1 demanda", None),
     "solar": ("Previsión diaria D+1 fotovoltaica", None),
     "eolica": ("Previsión diaria D+1 eólica", None),
-    # La demanda en consumo es un dato medido: para días futuros se usa la previsión de demanda de ESIOS
-    "demanda_prevista": ("Demanda prevista Peninsular", None),
 }
 HISTORICAS = ["precio", "demanda", "solar", "eolica"]  # variables con las que aprende el modelo
 EXPLICATIVAS = ["solar", "eolica", "demanda"]
@@ -96,26 +95,25 @@ def id_indicador(nombre: str) -> int:
     return int(candidatos["id"].iloc[0])
 
 
-def serie_esios(col: str, fin: pd.Timestamp, desde: pd.Timestamp | None = None) -> pd.Series:
+def serie_esios(col: str, fin: pd.Timestamp) -> pd.Series:
     """Serie horaria (índice UTC) de un indicador desde PRIMER_DIA (PRIMER_DIA_PVPC el precio) hasta `fin`.
 
     ESIOS va lento con rangos largos: se pide por trimestres. Los días ya cerrados se guardan en
-    caché (CSV) y solo se descarga lo nuevo; borrar el CSV para rehacerla. Con `desde` se pide solo
-    ese rango, sin caché, y si ESIOS no tiene datos se devuelve una serie vacía.
+    caché (CSV) y solo se descarga lo nuevo; borrar el CSV para rehacerla.
     """
     nombre, geo = INDICADORES[col]
     id_ind = id_indicador(nombre)
     inicio = pd.Timestamp(PRIMER_DIA_PVPC if col == "precio" else PRIMER_DIA, tz=TZ).tz_convert("UTC")
     cache = CACHE / f"{col}_{id_ind}.csv"
     previo = None
-    if desde is None and cache.exists():
+    if cache.exists():
         previo = pd.read_csv(cache, index_col=0)[col]
         previo.index = pd.to_datetime(previo.index, utc=True)
         if previo.index.min() > inicio + pd.Timedelta(days=7):
             previo = None  # la caché no llega hasta el inicio: se descarga de nuevo desde el principio
 
     hoy = pd.Timestamp.now(tz="UTC").normalize()
-    ini = desde if desde is not None else (previo.index.max() + pd.Timedelta(hours=1) if previo is not None else inicio)
+    ini = previo.index.max() + pd.Timedelta(hours=1) if previo is not None else inicio
 
     print(f"Descargando {col} ({nombre}, indicador {id_ind}): {ini.tz_convert(TZ):%d/%m/%Y} -> {fin.tz_convert(TZ):%d/%m/%Y}"
           + (" (el resto ya está guardado en caché)" if previo is not None else ""), flush=True)
@@ -123,7 +121,7 @@ def serie_esios(col: str, fin: pd.Timestamp, desde: pd.Timestamp | None = None) 
     while ini <= fin:
         fin_tramo = min(ini + pd.DateOffset(months=3) - pd.Timedelta(hours=1), fin)
         ind = _get(f"indicators/{id_ind}", start_date=f"{ini:%Y-%m-%dT%H:%M:%SZ}", end_date=f"{fin_tramo:%Y-%m-%dT%H:%M:%SZ}",
-                   time_trunc="hour", **({"geo_ids[]": geo} if geo else {}))["indicator"]
+                   **({"geo_ids[]": geo} if geo else {}))["indicator"]
         if ind["values"]:
             tramos.append(pd.DataFrame(ind["values"]))
         ini = fin_tramo + pd.Timedelta(hours=1)
@@ -133,22 +131,23 @@ def serie_esios(col: str, fin: pd.Timestamp, desde: pd.Timestamp | None = None) 
         if geo is None and df["geo_id"].nunique() > 1:  # sin filtro, varias zonas se mezclarían
             sys.exit(f"'{nombre}' devuelve varias zonas {df.groupby('geo_id')['geo_name'].first().to_dict()}: "
                      "fija el geo_id en INDICADORES.")
-        df["datetime_utc"] = pd.to_datetime(df["datetime_utc"], utc=True)
+        # Algunos indicadores van por cuartos de hora: la hora es su media. No se pide time_trunc="hour" porque
+        # ESIOS suma los cuartos por defecto en lugar de promediarlos (precios unas 4 veces mayores)
+        df["datetime_utc"] = pd.to_datetime(df["datetime_utc"], utc=True).dt.floor("h")
         nuevo = df.groupby("datetime_utc")["value"].mean().rename(col)
         serie = pd.concat([previo, nuevo]) if previo is not None else nuevo
     elif previo is not None:
         serie = previo
-    elif desde is not None:
-        return pd.Series(dtype=float, name=col, index=pd.DatetimeIndex([], tz="UTC"))
     else:
         raise RuntimeError(f"ESIOS no devolvió datos para '{col}' (indicador {id_ind})")
     serie = serie[~serie.index.duplicated(keep="last")].sort_index()
-    if desde is None:
-        CACHE.mkdir(exist_ok=True)
-        serie[serie.index < hoy].to_csv(cache)  # lo de hoy y mañana puede cambiar: no se cachea
+    CACHE.mkdir(exist_ok=True)
+    serie[serie.index < hoy].to_csv(cache)  # lo de hoy y mañana puede cambiar: no se cachea
     serie = serie.loc[inicio:]  # tras guardar: la caché compartida con el spot conserva todo su histórico
     local = serie.index.tz_convert(TZ)
     print(f"  {col}: {len(serie)} horas, de {local.min():%d/%m/%Y} a {local.max():%d/%m/%Y}", flush=True)
+    if serie.index.max() < hoy - pd.Timedelta(hours=2):  # debería llegar, como mínimo, hasta ayer
+        print(f"  AVISO: ESIOS no tiene datos recientes de {col}; los días que faltan no se usan para aprender.", flush=True)
     return serie
 
 
@@ -285,12 +284,10 @@ def proyectar(datos: pd.DataFrame, col: str, futuro: pd.DataFrame) -> np.ndarray
     return np.maximum(perfil.predict(futuro[FEATURES_CALENDARIO]), 0) * nivel_en(futuro["anio"])  # perfil >= 0
 
 
-def fase2(modelo: lgb.LGBMRegressor, datos: pd.DataFrame, anio_base: int, horas: pd.DatetimeIndex,
-          fin: pd.Timestamp) -> pd.DataFrame:
+def fase2(modelo: lgb.LGBMRegressor, datos: pd.DataFrame, anio_base: int,
+          horas: pd.DatetimeIndex) -> pd.DataFrame:
     print(f"\n--- FASE 2: estimación de {len(horas) // 24} día(s) desde el {horas.min().tz_convert(TZ):%d/%m/%Y} ---")
-    prevista = serie_esios("demanda_prevista", fin, desde=horas.min())
-    est = calendario(horas).join(datos[HISTORICAS]).join(prevista)
-    est["demanda"] = est["demanda"].fillna(est["demanda_prevista"])  # medida si ya existe; si no, prevista
+    est = calendario(horas).join(datos[HISTORICAS])
 
     # Cada variable se proyecta con su LightGBM; donde ESIOS ya ha publicado el valor, se usa ese
     if est.loc[est["fecha"] == est["fecha"].min(), "solar"].isna().all():
@@ -337,4 +334,4 @@ if __name__ == "__main__":
     # Hasta el último día pedido y, como mínimo, hasta mañana (para incluir lo publicado más reciente)
     fin = max(horas.max(), pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=2) - pd.Timedelta(hours=1))
     modelo, datos, anio_base = fase1(fin)
-    fase3(fase2(modelo, datos, anio_base, horas, fin))
+    fase3(fase2(modelo, datos, anio_base, horas))

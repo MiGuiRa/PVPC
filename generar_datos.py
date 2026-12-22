@@ -55,9 +55,9 @@ def main() -> None:
 
     with contextlib.redirect_stdout(Copia(sys.stdout)) as salida:
         modelo, datos, anio_base = pvpc.fase1(fin)
-        est = pvpc.fase2(modelo, datos, anio_base, horas, fin)
+        est = pvpc.fase2(modelo, datos, anio_base, horas)
 
-    previsto = datos[["solar", "eolica"]].reindex(horas).notna().all(axis=1)  # horas con previsión D+1 de REE
+    previsto = datos[pvpc.EXPLICATIVAS].reindex(horas).notna().all(axis=1)  # horas con previsión D+1 de REE
     kwh = lambda x: None if pd.isna(x) else round(float(x) / 1000, 5)
     dias = [{"fecha": f"{fecha:%Y-%m-%d}", "prevision_ree": bool(previsto[d.index].all()),
              # [hora de inicio del tramo, PVPC estimado, PVPC oficial si ESIOS ya lo ha publicado], en €/kWh
