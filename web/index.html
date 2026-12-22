@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>PVPC estimado</title>
+<meta name="claude:search" content="Aplicación para móvil que muestra el precio PVPC de la luz estimado hora a hora, desde mañana y para los días que se elijan. Barras por hora, horas más baratas y más caras y lista de tramos en €/kWh. Gris claro, negro y naranja.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#e9eaec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141517" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-180.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#101113,#f1f2f3);--sub:light-dark(#52565c,#a7acb3);
+  --panel:light-dark(#fff,#202225);--line:light-dark(#cdd0d4,#373a3f);--cara:#ff4f00;--media:light-dark(#8b9097,#777c84);--barata:light-dark(#0b8576,#35b8a6)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-x:clip}
+main{max-width:1040px;margin:auto;padding:18px 16px 48px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px}
+:focus-visible{outline:3px solid var(--cara);outline-offset:2px}
+h1,h2{font-weight:500;line-height:1.1;margin:0}
+p{margin:0}.sub{color:var(--sub);font-size:14px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>
+header{display:flex;align-items:center;gap:12px;justify-content:space-between}
+h1{font-size:24px}
+#instalar{background:var(--ink);color:var(--bg);border-radius:10px;padding:0 16px;font-weight:500}
+.aviso{background:var(--panel);border-radius:10px;padding:12px 14px;margin-top:14px;font-size:15px}
+</style>
+<header><div><h1>PVPC estimado</h1><p class="sub" id="generado">Cargando la última estimación…</p></div>
+<button id="instalar" hidden>Instalar</button></header>
+<p class="aviso" id="aviso" role="status" hidden></p>
+
+<div id="app" hidden>
+<style>
+.pedir{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin:20px 0 14px}
+.paso{display:flex;align-items:center;background:var(--panel);border-radius:12px}
+.paso button{width:48px;height:48px;font-size:24px;line-height:1}.paso button:disabled{opacity:.3;cursor:default}
+.paso input{font:500 20px Geist,system-ui,sans-serif;width:48px;height:48px;text-align:center;border:0;background:none;color:inherit;appearance:textfield;-moz-appearance:textfield}
+.paso input::-webkit-inner-spin-button{appearance:none}
+.dias{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 18px;padding:4px 16px;scrollbar-width:none}
+.dias button{flex:none;background:var(--panel);border-radius:12px;padding:8px 14px;text-align:left;line-height:1.3}
+.dias small{display:block;color:var(--sub);font-size:13px}
+.dias [aria-pressed=true]{background:var(--ink);color:var(--bg)}.dias [aria-pressed=true] small{color:inherit}
+</style>
+<div class="pedir"><label for="n">Días a estimar, desde mañana</label>
+<div class="paso"><button id="menos" aria-label="Un día menos">−</button><input id="n" type="number" inputmode="numeric" min="1" value="1"><button id="mas" aria-label="Un día más">+</button></div></div>
+<div class="dias" id="dias" role="group" aria-label="Elegir día"></div>
+
+<style>
+.lectura{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px;align-items:end}
+.lectura h2{font-size:20px;grid-column:1/-1}
+.grande{grid-column:1/-1;font-size:clamp(52px,16vw,88px);font-weight:500;line-height:1;letter-spacing:-.03em}
+.grande small{font-size:18px;line-height:1.3;letter-spacing:0;color:var(--sub);font-weight:400}
+.dato b{display:block;font-size:20px;font-weight:500;line-height:1.25}
+.dato span{font-size:14px;color:var(--sub)}
+.dato i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+#barras{display:flex;gap:2px;height:clamp(190px,34vh,300px);margin-top:22px;border-bottom:2px solid var(--ink)}
+#barras button{flex:1;padding:0;height:100%;position:relative;border-radius:0}
+#barras span{position:absolute;inset:auto 0 0;border-radius:3px 3px 0 0}
+#barras em{position:absolute;left:-1px;right:-1px;height:3px;background:var(--ink)}
+#barras [aria-pressed=true]{background:var(--line)}
+.eje{display:flex;justify-content:space-between;font-size:13px;color:var(--sub);padding-top:4px}
+@media(min-width:760px){.lectura{grid-template-columns:1.4fr 1fr 1fr}.grande{grid-column:auto}}
+</style>
+<section aria-live="polite"><div class="lectura"><h2 id="titulo"></h2>
+<div class="grande"><span id="valor"></span> <small>€/kWh</small><small id="que" style="display:block;margin-top:6px"></small></div>
+<div class="dato"><span><i style="background:var(--barata)"></i>Hora más barata</span><b id="min"></b></div>
+<div class="dato"><span><i style="background:var(--cara)"></i>Hora más cara</span><b id="max"></b></div></div></section>
+<div id="barras" role="group" aria-label="Precio de cada hora"></div>
+<div class="eje"><span>0 h</span><span>6 h</span><span>12 h</span><span>18 h</span><span>24 h</span></div>
+<p class="sub" id="nota" style="margin-top:10px"></p>
+
+<style>
+#tramos{list-style:none;margin:26px 0 0;padding:4px 16px;background:var(--panel);border-radius:14px}
+#tramos li{display:grid;grid-template-columns:6.6em minmax(0,1fr) auto;gap:12px;align-items:center;min-height:40px;border-top:1px solid var(--line)}
+#tramos li:first-child{border:0}
+#tramos b{font-weight:500}#tramos small{color:var(--sub);font-size:13px;display:block;text-align:right}
+.pista span{display:block;height:8px;border-radius:4px}
+@media(min-width:760px){#tramos{columns:2;column-gap:40px}#tramos li{break-inside:avoid}}
+</style>
+<ol id="tramos" aria-label="Precio de cada tramo horario"></ol>
+
+<style>
+details{margin-top:18px;background:var(--panel);border-radius:14px;padding:0 16px}
+summary{min-height:52px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-weight:500}
+summary::after{content:"+";font-size:22px}details[open] summary::after{content:"−"}
+details h3{font-size:16px;font-weight:500;margin:18px 0 4px}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:7px 8px 7px 0;border-top:1px solid var(--line);text-align:right;font-weight:400}
+th{color:var(--sub);border:0;font-size:13px;vertical-align:bottom}td:first-child,th:first-child{text-align:left}td+td{white-space:nowrap}
+footer{margin-top:22px;max-width:68ch}
+</style>
+<details id="modelo"><summary>Cómo de fiable es la estimación</summary><div id="detalle" style="padding-bottom:18px"></div></details>
+<footer class="sub">Término de energía del PVPC 2.0TD en la Península, sin impuestos. Estimación con LightGBM a partir de datos de ESIOS (Red Eléctrica). No es el precio oficial.</footer>
+</div>
+</main>
+<script>
+{
+const $=i=>document.getElementById(i), TZ='Europe/Madrid';
+const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const eur=(x,d=4)=>x.toLocaleString('es-ES',{minimumFractionDigits:d,maximumFractionDigits:d});
+const dos=h=>String(h).padStart(2,'0');
+const tramo=h=>`${dos(h)}:00-${dos((h+1)%24)}:00`;   // ESIOS marca la hora por su inicio
+const dia=(f,o)=>new Date(f+'T12:00').toLocaleDateString('es-ES',o);
+const media=a=>a.reduce((s,x)=>s+x,0)/a.length;
+const guardar=v=>{try{localStorage.setItem('dias',v)}catch{}}, leer=()=>{try{return +localStorage.getItem('dias')||1}catch{return 1}};
+const avisar=t=>{$('aviso').hidden=!t;$('aviso').textContent=t||''};
+let D=[],n=1,sel=0,hora=null,sello='';
+
+function pintar(){
+  n=Math.min(Math.max(1,n),D.length); sel=Math.min(sel,n-1);
+  $('n').value=n; $('n').max=D.length; $('menos').disabled=n===1; $('mas').disabled=n===D.length;
+  $('dias').hidden=n===1;
+  $('dias').innerHTML=D.slice(0,n).map((d,i)=>`<button data-i="${i}" aria-pressed="${i===sel}">${esc(dia(d.fecha,{weekday:'short',day:'numeric',month:'short'}))}<small>${eur(media(d.horas.map(h=>h[1])),3)} €</small></button>`).join('');
+  const d=D[sel], v=d.horas.map(h=>h[1]), lo=Math.min(...v), hi=Math.max(...v), real=d.horas.every(h=>h[2]!=null);
+  const nivel=x=>x<=lo+(hi-lo)/3?'barata':x>=hi-(hi-lo)/3?'cara':'media';
+  const todo=v.concat(d.horas.map(h=>h[2]??0)), techo=Math.max(...todo,.001)*1.05, suelo=Math.min(0,...todo), y=x=>(x-suelo)/(techo-suelo)*100;
+  $('titulo').textContent=dia(d.fecha,{weekday:'long',day:'numeric',month:'long'}).replace(/^./,c=>c.toUpperCase());
+  const h=hora!=null?d.horas[hora]:null;
+  $('valor').textContent=eur(h?h[1]:media(v));
+  $('que').textContent=h?`de ${tramo(h[0])}`:'media del día';
+  $('min').textContent=`${tramo(d.horas[v.indexOf(lo)][0])}, ${eur(lo)} €`;
+  $('max').textContent=`${tramo(d.horas[v.indexOf(hi)][0])}, ${eur(hi)} €`;
+  $('barras').innerHTML=d.horas.map((x,i)=>`<button data-i="${i}" aria-pressed="${i===hora}" aria-label="${tramo(x[0])}: ${eur(x[1])} €/kWh"><span style="height:${y(x[1])}%;background:var(--${nivel(x[1])})"></span>${x[2]!=null?`<em style="bottom:${y(x[2])}%"></em>`:''}</button>`).join('');
+  $('nota').textContent=(real?'La raya sobre cada barra marca el PVPC oficial, ya publicado. ':'')+
+    (d.prevision_ree?'Calculado con la previsión solar y eólica de Red Eléctrica para ese día.':'Red Eléctrica aún no ha publicado la previsión solar y eólica de ese día: se usa una proyección, así que es menos fiable.');
+  $('tramos').innerHTML=d.horas.map(x=>`<li><span>${tramo(x[0])}</span><span class="pista"><span style="width:${Math.max(y(x[1]),1)}%;background:var(--${nivel(x[1])})"></span></span><span><b>${eur(x[1])}</b>${x[2]!=null?`<small>oficial ${eur(x[2])}</small>`:''}</span></li>`).join('');
+}
+
+function modelo(m){
+  if(!m?.anios?.length){$('modelo').hidden=true;return}
+  const nombre={solar:'Previsión solar',eolica:'Previsión eólica',demanda:'Demanda',precio_ayer:'Precio del día anterior',nivel_7d:'Media de los 7 días anteriores'};
+  const tabla=(cab,filas)=>`<table><tr>${cab.map(c=>`<th>${c}</th>`).join('')}</tr>${filas.map(f=>`<tr>${f.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
+  const num=(x,d=1)=>eur(x,d), signo=x=>(x>0?'+':'')+num(x,2);
+  $('detalle').innerHTML=`<p>Cada año se ha estimado sin que el modelo hubiera visto sus precios. Precisión media: <b>${num(m.precision_media)} %</b>. Se mide con el precio real del día anterior ya conocido, así que vale sobre todo para mañana; a más días, el error crece.</p>`+
+   tabla(['Año','Precisión','Error medio (€/kWh)'],m.anios.map(a=>[a.anio+(a.parcial?' (parcial)':''),num(a.precision)+' %',eur(a.mae/1000)]))+
+   `<h3>Qué mueve el precio</h3>`+tabla(['Variable','Peso','Si sube un 10 % (€/MWh)'],m.efectos.map(e=>[nombre[e.variable]||e.variable,num(e.importancia)+' %',signo(e.efecto)]))+
+   `<h3>Según el tipo de día</h3>`+tabla(['Día','Demanda (MW)','PVPC medio (€/kWh)'],m.tipos_dia.map(t=>[t.tipo[0].toUpperCase()+t.tipo.slice(1),num(t.demanda,0),eur(t.precio/1000)]));
+}
+
+async function cargar(){
+  try{
+    const r=await fetch('datos.json',{cache:'no-store'}); if(!r.ok)throw 0;
+    const j=await r.json(); if(j.generado===sello&&D[0]?.fecha>hoy())return;
+    sello=j.generado; D=j.dias.filter(d=>d.fecha>hoy()); hora=null;
+    $('generado').textContent='Actualizado el '+new Date(j.generado).toLocaleString('es-ES',{timeZone:TZ,weekday:'long',hour:'2-digit',minute:'2-digit'});
+    const viejo=Date.now()-new Date(j.generado)>30*36e5;
+    avisar(j.ejemplo?'Vista previa con datos simulados: estos precios no son reales.':viejo?'La estimación tiene más de un día. Sin conexión se muestra la última descargada.':'');
+    if(!D.length){$('app').hidden=true;avisar('No hay ninguna estimación reciente. Vuelve a abrir la app con conexión.');return}
+    $('app').hidden=false; modelo(j.modelo); pintar();
+  }catch{ if(!D.length){$('generado').textContent='';avisar('No se ha podido cargar la estimación. Comprueba la conexión y vuelve a abrir la app.')} }
+}
+const hoy=()=>new Date().toLocaleDateString('en-CA',{timeZone:TZ});   // AAAA-MM-DD en hora peninsular
+
+const pedir=v=>{n=v;pintar();guardar(n)};
+$('menos').onclick=()=>pedir(n-1); $('mas').onclick=()=>pedir(n+1);
+$('n').onchange=e=>pedir(Math.round(+e.target.value)||1); $('n').onfocus=e=>e.target.select();
+$('dias').onclick=e=>{const b=e.target.closest('button');if(b){sel=+b.dataset.i;hora=null;const x=$('dias').scrollLeft;pintar();$('dias').scrollLeft=x;$('dias').children[sel].focus()}};
+$('barras').onclick=e=>{const b=e.target.closest('button');if(b){const i=+b.dataset.i;hora=hora===i?null:i;pintar();$('barras').children[i].focus()}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)cargar()});   // al volver a la app, datos nuevos
+
+let instalar;   // Android y Chrome ofrecen la instalación; en iPhone se hace desde el menú Compartir
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();instalar=e;$('instalar').hidden=false});
+$('instalar').onclick=()=>{instalar.prompt();$('instalar').hidden=true};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+n=leer(); cargar();
+}
+</script>
+</body>
+</html>
